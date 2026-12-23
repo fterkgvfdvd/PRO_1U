@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Vaque Racing — Step 2.5</title>
+<style>
+  body { margin: 0; overflow: hidden; font-family: Arial, sans-serif; }
+  #hud {
+    position: absolute; bottom: 20px; left: 20px;
+    color: white; background: rgba(0,0,0,0.55);
+    padding: 12px 18px; border-radius: 10px;
+    font-size: 20px; line-height: 1.5; backdrop-filter: blur(4px);
+  }
+  #hud .speed { font-size: 34px; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="speed"><span id="speed">0</span> MPH</div>
+  <div>Lap: <span id="laptime">0:00.00</span></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// =====================================================
+// VAQUE RACING — STEP 2.5
+// - BIGGER track (1.25x on top of the last scale-up)
+// - PIT GARAGES: open-front bays you can drive into and chill
+//   (tool cabinets, tire racks, workbench inside each bay)
+// - PIT STOP ZONE: pit lane markings + boxes + gantry lights
+// - BIG STADIUM: two large grandstands + roof + crowd
+// - Small exhausts, clean car roof, smooth steering, lag cam
+// =====================================================
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 2500);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(devicePixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.outputEncoding = THREE.sRGBEncoding;
+document.body.appendChild(renderer.domElement);
+
+function shortestAngle(a) {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+// --- Sky, clouds, fog ---
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  uniforms: {
+    topColor:    { value: new THREE.Color(0x2f6fd0) },
+    bottomColor: { value: new THREE.Color(0xbfd8e8) },
+  },
+  vertexShader: `varying vec3 vPos;
+    void main(){ vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `uniform vec3 topColor; uniform vec3 bottomColor; varying vec3 vPos;
+    void main(){ float h = normalize(vPos).y;
+      gl_FragColor = vec4(mix(bottomColor, topColor, pow(max(h,0.0),0.6)), 1.0); }`
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1100, 32, 15), skyMat));
+scene.fog = new THREE.Fog(0xbfd8e8, 220, 1200);
+
+function addCloud(x, y, z, scale) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+  [[0,0,0,14],[8,-1,2,10],[-8,-1,-2,11],[3,2,-3,9]].forEach(([cx, cy, cz, r]) => {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
+    puff.position.set(cx, cy, cz);
+    puff.scale.y = 0.45;
+    g.add(puff);
+  });
+  g.position.set(x, y, z);
+  g.scale.setScalar(scale);
+  scene.add(g);
+}
+addCloud(-200, 140, -380, 1.3);
+addCloud(260, 160, -250, 1.6);
+addCloud(80, 130, 440, 1.2);
+addCloud(-320, 150, 320, 1.1);
+
+// --- Lights ---
+scene.add(new THREE.HemisphereLight(0xbfd8e8, 0x3a5f2a, 0.7));
+const sun = new THREE.DirectionalLight(0xfff4e0, 1.4);
+sun.position.set(150, 220, 80);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -450; sun.shadow.camera.right = 450;
+sun.shadow.camera.top = 450; sun.shadow.camera.bottom = -450;
+sun.shadow.camera.far = 900;
+scene.add(sun);
+
+// --- Texture helpers ---
+function makeNoiseTexture(base, spots, size, scale, contrast) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < scale; i++) {
+    ctx.fillStyle = spots[Math.floor(Math.random() * spots.length)];
+    ctx.globalAlpha = Math.random() * contrast;
+    ctx.beginPath();
+    ctx.arc(Math.random() * size, Math.random() * size, Math.random() * 6 + 1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeSkidTexture(size) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#3b3b3f';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 3000; i++) {
+    ctx.fillStyle = ['#2c2c30', '#4a4a4e', '#55555a'][Math.floor(Math.random() * 3)];
+    ctx.globalAlpha = Math.random() * 0.5;
+    ctx.beginPath();
+    ctx.arc(Math.random() * size, Math.random() * size, Math.random() * 5 + 1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 0.35;
+  ctx.strokeStyle = '#1a1a1c';
+  ctx.lineCap = 'round';
+  for (let lane = 0; lane < 2; lane++) {
+    for (let k = 0; k < 3; k++) {
+      ctx.lineWidth = 10 + Math.random() * 8;
+      const x0 = size * (0.3 + lane * 0.35) + (Math.random() * 30 - 15);
+      ctx.beginPath();
+      ctx.moveTo(x0, 0);
+      ctx.bezierCurveTo(x0 + 40, size * 0.3, x0 - 40, size * 0.6, x0 + (Math.random() * 60 - 30), size);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeCheckerTexture(size, squares) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const s = size / squares;
+  for (let i = 0; i < squares; i++)
+    for (let j = 0; j < squares; j++) {
+      ctx.fillStyle = (i + j) % 2 ? '#111111' : '#f5f5f5';
+      ctx.fillRect(i * s, j * s, s, s);
+    }
+  return new THREE.CanvasTexture(c);
+}
+
+// =====================================================
+// THE CIRCUIT — even bigger (longer straights, wider complex)
+// =====================================================
+const ROAD_WIDTH = 14;
+const CONTROL_POINTS = [
+  new THREE.Vector3(-135, 0, -175),
+  new THREE.Vector3(  80, 0, -185),
+  new THREE.Vector3( 165, 0, -135),
+  new THREE.Vector3( 195, 0, -55),
+  new THREE.Vector3( 165, 0,  20),
+  new THREE.Vector3(  88, 0,  48),
+  new THREE.Vector3(  58, 0, 105),
+  new THREE.Vector3( -10, 0, 135),
+  new THREE.Vector3( -78, 0, 115),
+  new THREE.Vector3(-115, 0,  58),
+  new THREE.Vector3( -88, 0,   0),
+  new THREE.Vector3(-135, 0, -58),
+];
+const circuit = new THREE.CatmullRomCurve3(CONTROL_POINTS, true, 'catmullrom', 0.5);
+
+const SEGMENTS = 650;
+const roadHalf = ROAD_WIDTH / 2; // 7
+
+// =====================================================
+// GROUND LAYERS — spaced + polygonOffset + renderOrder
+// grass -0.05 | blue 0.02 | white 0.08 | red 0.14
+// asphalt 0.22 | lines 0.30 | checker 0.40 | gravel 0.35
+// pit lane concrete 0.24
+// =====================================================
+const grassMap = makeNoiseTexture('#3d7a2e', ['#2f6323', '#4c9238', '#356b28'], 512, 6000, 0.6);
+grassMap.repeat.set(80, 80);
+const grass = new THREE.Mesh(
+  new THREE.CircleGeometry(950, 64),
+  new THREE.MeshStandardMaterial({ map: grassMap, roughness: 1, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 })
+);
+grass.rotation.x = -Math.PI / 2;
+grass.position.y = -0.05;
+grass.receiveShadow = true;
+scene.add(grass);
+
+function buildRibbon(offsetInner, offsetOuter, y, material) {
+  const positions = [], uvs = [], indices = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i <= SEGMENTS; i++) {
+    const t = i / SEGMENTS;
+    const p = circuit.getPointAt(t);
+    const tangent = circuit.getTangentAt(t);
+    const side = new THREE.Vector3().crossVectors(tangent, up).normalize();
+    const a = p.clone().addScaledVector(side, offsetInner);
+    const b = p.clone().addScaledVector(side, offsetOuter);
+    positions.push(a.x, y, a.z, b.x, y, b.z);
+    uvs.push(0, t * 60, 1, t * 60);
+  }
+  for (let i = 0; i < SEGMENTS; i++) {
+    const k = i * 2;
+    indices.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = true;
+  mesh.renderOrder = Math.round(y * 100);
+  scene.add(mesh);
+  return mesh;
+}
+
+const paintMat = (c, off) => new THREE.MeshStandardMaterial({
+  color: c, roughness: 0.55,
+  polygonOffset: true, polygonOffsetFactor: off, polygonOffsetUnits: off
+});
+
+buildRibbon(roadHalf + 7,    roadHalf + 12, 0.02, paintMat(0x1f4fa8, -1));
+buildRibbon(roadHalf + 4,    roadHalf + 7,  0.08, paintMat(0xe8e8e8, -2));
+buildRibbon(roadHalf,        roadHalf + 4,  0.14, paintMat(0xc41e2f, -3));
+buildRibbon(-roadHalf - 3.5, -roadHalf,     0.14, paintMat(0xc41e2f, -3));
+
+const skidMap = makeSkidTexture(512);
+const asphaltMat = new THREE.MeshStandardMaterial({
+  map: skidMap, roughness: 0.9,
+  polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+});
+buildRibbon(-roadHalf, roadHalf, 0.22, asphaltMat);
+
+const lineMat = new THREE.MeshStandardMaterial({
+  color: 0xf2f2f2, roughness: 0.6,
+  polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6
+});
+buildRibbon(-roadHalf, -roadHalf + 0.4, 0.30, lineMat);
+buildRibbon(roadHalf - 0.4, roadHalf, 0.30, lineMat);
+
+// --- PIT LANE [NEW]: concrete apron parallel to the start straight ---
+// The start/finish is at t=0; the pit complex sits on the INSIDE
+// (negative lateral side) where the garages face the track.
+const pitConcrete = new THREE.MeshStandardMaterial({
+  color: 0x4a4a4e, roughness: 0.85,
+  polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+});
+buildRibbon(-roadHalf - 16, -roadHalf - 3.5, 0.24, pitConcrete); // pit road surface
+// Pit lane edge line (white) separating pit road from track runoff
+const pitLineMat = new THREE.MeshStandardMaterial({
+  color: 0xf2f2f2, roughness: 0.6,
+  polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6
+});
+buildRibbon(-roadHalf - 16, -roadHalf - 15.5, 0.30, pitLineMat);
+// Yellow pit boxes: each garage gets a painted parking box on the apron
+const pitBoxMat = new THREE.MeshStandardMaterial({
+  color: 0xddbb22, roughness: 0.6,
+  polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6
+});
+const NUM_GARAGES = 6;
+for (let i = 0; i < NUM_GARAGES; i++) {
+  const t = 0.02 + i * 0.025;
+  // Painted box outline: three thin ribbons are overkill; one plane each
+  const box = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 6), pitBoxMat);
+  box.rotation.x = -Math.PI / 2;
+  // Position at pit lane center offset
+  const tt = t;
+  const p = circuit.getPointAt(tt);
+  const tangent = circuit.getTangentAt(tt);
+  const side = new THREE.Vector3().crossVectors(tangent, new THREE.Vector3(0, 1, 0)).normalize();
+  box.position.set(p.x + side.x * -(roadHalf + 9.5), 0.32, p.z + side.z * -(roadHalf + 9.5));
+  box.rotation.z = Math.atan2(tangent.x, tangent.z);
+  box.renderOrder = 9;
+  scene.add(box);
+}
+
+const curbRed = new THREE.MeshStandardMaterial({ color: 0xcc1f2a, roughness: 0.6 });
+const curbWhite = new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.6 });
+function layCurbs(lateral) {
+  const count = 220;
+  for (let i = 0; i < count; i++) {
+    const t = i / count;
+    const p = circuit.getPointAt(t);
+    const tangent = circuit.getTangentAt(t);
+    const side = new THREE.Vector3().crossVectors(tangent, new THREE.Vector3(0, 1, 0)).normalize();
+    const pos = p.clone().addScaledVector(side, lateral);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 1.8), i % 2 ? curbRed : curbWhite);
+    stripe.position.set(pos.x, 0.30, pos.z);
+    stripe.rotation.y = Math.atan2(tangent.x, tangent.z);
+    stripe.receiveShadow = true;
+    scene.add(stripe);
+  }
+}
+layCurbs(-roadHalf - 0.8);
+layCurbs(roadHalf + 0.8);
+
+function placeOnCircuit(t, lateral, object) {
+  const tt = ((t % 1) + 1) % 1;
+  const p = circuit.getPointAt(tt);
+  const tangent = circuit.getTangentAt(tt);
+  const side = new THREE.Vector3().crossVectors(tangent, new THREE.Vector3(0, 1, 0)).normalize();
+  const pos = p.clone().addScaledVector(side, lateral);
+  object.position.set(pos.x, object.position.y, pos.z);
+  object.rotation.y = Math.atan2(tangent.x, tangent.z);
+  scene.add(object);
+  return p;
+}
+
+const gantryMat = new THREE.MeshStandardMaterial({ color: 0x333944, metalness: 0.5, roughness: 0.5 });
+
+// =====================================================
+// START/FINISH
+// =====================================================
+const checkerTex = makeCheckerTexture(256, 8);
+const finishLine = new THREE.Mesh(
+  new THREE.PlaneGeometry(ROAD_WIDTH, 2.2),
+  new THREE.MeshStandardMaterial({
+    map: checkerTex, roughness: 0.7,
+    polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8
+  })
+);
+finishLine.rotation.x = -Math.PI / 2;
+finishLine.position.y = 0.40;
+finishLine.renderOrder = 10;
+placeOnCircuit(0, 0, finishLine);
+
+[-roadHalf - 2, roadHalf + 2].forEach(lat => {
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 9, 10), gantryMat);
+  post.position.y = 4.5;
+  placeOnCircuit(0, lat, post);
+});
+const beam = new THREE.Mesh(new THREE.BoxGeometry(21, 0.8, 0.8), gantryMat);
+beam.position.y = 9;
+placeOnCircuit(0, 0, beam);
+beam.castShadow = true;
+
+const bannerCanvas = document.createElement('canvas');
+bannerCanvas.width = 512; bannerCanvas.height = 64;
+const bctx = bannerCanvas.getContext('2d');
+bctx.fillStyle = '#111318'; bctx.fillRect(0, 0, 512, 64);
+bctx.fillStyle = '#e8b023'; bctx.font = 'bold 40px Arial';
+bctx.textAlign = 'center'; bctx.textBaseline = 'middle';
+bctx.fillText('VAQUE RACING', 256, 34);
+const banner = new THREE.Mesh(
+  new THREE.PlaneGeometry(18, 2.2),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(bannerCanvas), side: THREE.DoubleSide })
+);
+banner.position.y = 7.6;
+placeOnCircuit(0, 0, banner);
+
+// =====================================================
+// [NEW] PIT GARAGES — drive-in bays with open fronts
+// Each bay: three walls + roof, open toward the pit lane,
+// interior props (tool cabinet, tire rack, workbench).
+// You can literally pull the car in and sit there.
+// =====================================================
+(function buildGarages() {
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xb8b8b0, roughness: 0.85 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x6a7078, roughness: 0.7, metalness: 0.3 });
+  const redMat  = new THREE.MeshStandardMaterial({ color: 0xaa2222, roughness: 0.7 });
+  const tireBlack = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.95 });
+
+  for (let i = 0; i < NUM_GARAGES; i++) {
+    const t = 0.02 + i * 0.025;
+    const bay = new THREE.Group();
+
+    // Back wall (away from track) and two side walls
+    const back = new THREE.Mesh(new THREE.BoxGeometry(6, 5, 0.4), wallMat);
+    back.position.set(0, 2.5, -4);
+    bay.add(back);
+    [-3, 3].forEach(wx => {
+      const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5, 8), wallMat);
+      sideWall.position.set(wx, 2.5, 0);
+      bay.add(sideWall);
+    });
+    // Roof slab, cantilevered over the open front
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(7, 0.4, 9), roofMat);
+    roof.position.set(0, 5.2, 0.5);
+    roof.castShadow = true;
+    bay.add(roof);
+    // Bay number sign on the front edge of the roof
+    const numCanvas = document.createElement('canvas');
+    numCanvas.width = numCanvas.height = 128;
+    const nx = numCanvas.getContext('2d');
+    nx.fillStyle = '#15181e'; nx.fillRect(0, 0, 128, 128);
+    nx.fillStyle = '#e8b023'; nx.font = 'bold 90px Arial';
+    nx.textAlign = 'center'; nx.textBaseline = 'middle';
+    nx.fillText(String(i + 1), 64, 68);
+    const numSign = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(numCanvas), side: THREE.DoubleSide }));
+    numSign.position.set(0, 4.6, 4.4);
+    bay.add(numSign);
+
+    // --- Interior props (the "chill in the garage" furniture) ---
+    // Tool cabinet: red box with drawers
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.6, 0.6), redMat);
+    cabinet.position.set(-2.2, 0.8, -3.2);
+    bay.add(cabinet);
+    for (let d = 0; d < 4; d++) {
+      const drawer = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.08, 0.05), chromeM);
+      drawer.position.set(-2.2, 0.4 + d * 0.35, -2.88);
+      bay.add(drawer);
+    }
+    // Tire rack: stacked slicks on a shelf
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.15, 1.0), wallMat);
+    rack.position.set(1.8, 1.0, -3.4);
+    bay.add(rack);
+    [[1.0, -3.7], [1.6, -3.7], [2.2, -3.7], [1.3, -3.1], [2.0, -3.1], [2.6, -3.1]].forEach(([tx, tz]) => {
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.3, 14), tireBlack);
+      tire.rotation.z = Math.PI / 2;
+      tire.position.set(tx - 0.8, 1.25, tz + 3.4 - 3.4);
+      tire.position.z = tz + 3.4;
+      bay.add(tire);
+    });
+    // Workbench along the back wall
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.9, 0.8), wallMat);
+    bench.position.set(0, 0.45, -3.5);
+    bay.add(bench);
+
+    // Pit crew figure: simple person-shaped block standing in the bay
+    const crew = new THREE.Group();
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.7, 0.3),
+      new THREE.MeshStandardMaterial({ color: 0xdd6600, roughness: 0.8 }));
+    torso.position.y = 1.15;
+    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.25),
+      new THREE.MeshStandardMaterial({ color: 0x222222 }));
+    legs.position.y = 0.4;
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 }));
+    helmet.position.y = 1.65;
+    crew.add(torso, legs, helmet);
+    crew.position.set(0.8, 0, 1.5);
+    crew.rotation.y = Math.PI; // facing the bay opening
+    bay.add(crew);
+
+    bay.traverse(o => { if (o.isMesh) o.castShadow = true; });
+
+    // Place along the pit apron, open side facing the track (+lateral)
+    const p = circuit.getPointAt(t);
+    const tangent = circuit.getTangentAt(t);
+    const side = new THREE.Vector3().crossVectors(tangent, new THREE.Vector3(0, 1, 0)).normalize();
+    const px = p.x + side.x * -(roadHalf + 12);
+    const pz = p.z + side.z * -(roadHalf + 12);
+    bay.position.set(px, 0, pz);
+    bay.rotation.y = Math.atan2(tangent.x, tangent.z);
+    scene.add(bay);
+  }
+})();
+// chromeM needed before garages — define here (hoisted var usage fix):
+var chromeM = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.15 });
+
+// =====================================================
+// [NEW] PIT STOP GANTRY LIGHTS over each pit box
+// (red/yellow/green light panel — visuals only for now)
+// =====================================================
+for (let i = 0; i < NUM_GARAGES; i++) {
+  const t = 0.02 + i * 0.025;
+  const lights = new THREE.Group();
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.5, 0.2), gantryMat);
+  lights.add(housing);
+  [0xcc2222, 0xddcc22, 0x22cc44].forEach((c, li) => {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8),
+      new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.6 }));
+    lamp.position.set(-0.35 + li * 0.35, 0, 0.12);
+    lights.add(lamp);
+  });
+  lights.position.y = 3.2;
+  placeOnCircuit(t, -(roadHalf + 6), lights);
+}
+
+// =====================================================
+// [NEW] BIG STADIUM — two large grandstands + connecting wall
+// Main stand opposite the pits (outside of the straight),
+// plus a second curved-side stand near turn 1. Thousands of
+// seats' worth of crowd blocks.
+// =====================================================
+function buildStand(length, rows, seatColors) {
+  const stand = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x9aa5b1, roughness: 0.8 });
+  for (let row = 0; row < rows; row++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(length, 1.2, 2.6), frameMat);
+    step.position.set(0, 1 + row * 1.2, row * 2.4);
+    step.castShadow = step.receiveShadow = true;
+    stand.add(step);
+    const seatsPerRow = Math.floor(length / 2.2);
+    for (let seat = 0; seat < seatsPerRow; seat++) {
+      if (Math.random() < 0.25) continue;
+      const fan = new THREE.Mesh(
+        new THREE.BoxGeometry(0.7, 0.9, 0.5),
+        new THREE.MeshStandardMaterial({ color: seatColors[Math.floor(Math.random() * seatColors.length)] })
+      );
+      fan.position.set(-length / 2 + seat * 2.2 + Math.random(), 1 + row * 1.2 + 1.0, row * 2.4 + 0.3);
+      stand.add(fan);
+    }
+  }
+  const height = rows * 1.2 + 2;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(length + 4, 0.5, rows * 2.6 + 6), frameMat);
+  roof.position.set(0, height + 3, rows * 1.2 + 1);
+  roof.castShadow = true;
+  stand.add(roof);
+  for (let px = -length / 2 + 6; px <= length / 2 - 6; px += (length - 12) / 4 || 1) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, height + 3, 8), frameMat);
+    pole.position.set(px, (height + 3) / 2, rows * 2.4 + 2);
+    stand.add(pole);
+  }
+  return stand;
+}
+const crowdColors = [0xcc3344, 0x3366cc, 0xddcc33, 0x33aa66, 0xdddddd, 0xdd8822];
+
+// Main stadium: 90 units long, 8 rows, opposite the garages
+placeOnCircuit(0.035, roadHalf + 28, buildStand(90, 8, crowdColors));
+// Second stand near turn 1 outside
+placeOnCircuit(0.20, roadHalf + 24, buildStand(60, 6, crowdColors));
+// Third smaller stand at the hairpin
+placeOnCircuit(0.72, roadHalf + 24, buildStand(45, 6, crowdColors));
+
+// Billboards
+const boardTexts = ['VAQUE', 'TURBO+', 'APEX OIL', 'GRIPPRO', 'NITRO COLA', 'RACEFUEL'];
+const boardColors = ['#c41e2f', '#1f4fa8', '#dd8811', '#228855', '#7722aa', '#222222'];
+boardTexts.forEach((text, i) => {
+  const g = new THREE.Group();
+  const pc = document.createElement('canvas');
+  pc.width = 512; pc.height = 128;
+  const pctx = pc.getContext('2d');
+  pctx.fillStyle = boardColors[i]; pctx.fillRect(0, 0, 512, 128);
+  pctx.fillStyle = '#ffffff'; pctx.font = 'bold 72px Arial';
+  pctx.textAlign = 'center'; pctx.textBaseline = 'middle';
+  pctx.fillText(text, 256, 66);
+  const panel = new THREE.Mesh(
+    new THREE.PlaneGeometry(12, 3),
+    new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(pc), roughness: 0.7 })
+  );
+  panel.position.y = 4.5;
+  panel.castShadow = true;
+  g.add(panel);
+  [-4, 4].forEach(lx => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 3.2, 8), gantryMat);
+    leg.position.set(lx, 1.6, 0);
+    g.add(leg);
+  });
+  placeOnCircuit((i + 0.5) / 6, roadHalf + 17, g);
+});
+
+// Marshal huts + light poles
+for (let i = 0; i < 4; i++) {
+  const hut = new THREE.Mesh(
+    new THREE.BoxGeometry(2.5, 2.2, 2.5),
+    new THREE.MeshStandardMaterial({ color: 0xdd7722, roughness: 0.8 })
+  );
+  hut.position.y = 1.1;
+  hut.castShadow = true;
+  placeOnCircuit(0.15 + i * 0.25, roadHalf + 13, hut);
+}
+for (let i = 0; i < 12; i++) {
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25, 0.35, 20, 8),
+    new THREE.MeshStandardMaterial({ color: 0x888ea0, metalness: 0.6, roughness: 0.4 })
+  );
+  pole.position.y = 10;
+  pole.castShadow = true;
+  placeOnCircuit(i / 12, roadHalf + 15, pole);
+  const head = new THREE.Mesh(
+    new THREE.BoxGeometry(3, 1, 0.5),
+    new THREE.MeshStandardMaterial({ color: 0x222222 })
+  );
+  head.position.y = 20;
+  placeOnCircuit(i / 12, roadHalf + 14.5, head);
+}
+
+// Tire barriers on the hairpin
+for (let t = 0.70; t < 0.80; t += 0.012) {
+  const stack = new THREE.Group();
+  for (let r = 0; r < 2; r++) {
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.22, 8, 16),
+      new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.95 }));
+    tire.rotation.x = Math.PI / 2;
+    tire.position.y = 0.25 + r * 0.42;
+    stack.add(tire);
+  }
+  placeOnCircuit(t, roadHalf + 9, stack);
+}
+
+// Trees
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f });
+const leafMat  = new THREE.MeshStandardMaterial({ color: 0x2f6b2a, roughness: 1 });
+for (let i = 0; i < 60; i++) {
+  const x = (Math.random() - 0.5) * 550;
+  const z = (Math.random() - 0.5) * 550;
+  let minDist = Infinity;
+  for (let s = 0; s < 80; s++) {
+    const cp = circuit.getPointAt(s / 80);
+    minDist = Math.min(minDist, Math.hypot(cp.x - x, cp.z - z));
+  }
+  if (minDist < 32) continue;
+  const tree = new THREE.Group();
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.6, 4, 8), trunkMat);
+  trunk.position.y = 2;
+  const leaves = new THREE.Mesh(new THREE.ConeGeometry(3, 7, 8), leafMat);
+  leaves.position.y = 6.5;
+  const sc = 0.7 + Math.random() * 0.8;
+  tree.scale.set(sc, sc, sc);
+  tree.add(trunk, leaves);
+  tree.position.set(x, 0, z);
+  tree.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  scene.add(tree);
+}
+
+// Gravel trap
+const gravelMap = makeNoiseTexture('#b89b6a', ['#a3854f', '#c9b07c', '#9c7f4e'], 512, 5000, 0.55);
+gravelMap.repeat.set(6, 6);
+(function buildGravelTrap() {
+  const shape = new THREE.Shape();
+  shape.moveTo(-9, 0);
+  shape.bezierCurveTo(-8, 6, 6, 8, 10, 3);
+  shape.bezierCurveTo(13, -2, 6, -7, -1, -6);
+  shape.bezierCurveTo(-5, -5.5, -9, -4, -9, 0);
+  const geo = new THREE.ShapeGeometry(shape, 24);
+  const trap = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    map: gravelMap, roughness: 1,
+    polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5
+  }));
+  trap.rotation.x = -Math.PI / 2;
+  trap.position.y = 0.35;
+  trap.renderOrder = 8;
+  placeOnCircuit(0.74, roadHalf + 13, trap);
+})();
+
+function markerBoard(t, lateral, label, color) {
+  const g = new THREE.Group();
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: (() => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const x = c.getContext('2d');
+      x.fillStyle = color; x.fillRect(0, 0, 128, 128);
+      x.fillStyle = '#fff'; x.font = 'bold 84px Arial';
+      x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(label, 64, 68);
+      return new THREE.CanvasTexture(c);
+    })() }));
+  board.position.y = 2.2;
+  g.add(board);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6), gantryMat);
+  post.position.y = 1.1;
+  g.add(post);
+  placeOnCircuit(t, lateral, g);
+  g.rotation.y += Math.PI;
+}
+markerBoard(0.665, roadHalf + 2.5, '100', '#2266cc');
+markerBoard(0.690, roadHalf + 2.5, '50',  '#2266cc');
+
+const coneMat = new THREE.MeshStandardMaterial({ color: 0xff6600, roughness: 0.7 });
+for (let i = 0; i < 14; i++) {
+  const t = 0.12 + (i % 7) * 0.006;
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.6, 10), coneMat);
+  cone.position.y = 0.3;
+  cone.castShadow = true;
+  placeOnCircuit(t, roadHalf + 4 + Math.random() * 2, cone);
+}
+
+(function buildFence() {
+  for (let t = 0.97; t < 1.10; t += 0.008) {
+    const tt = ((t % 1) + 1) % 1;
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.5, 0.08), gantryMat);
+    post.position.y = 1.75;
+    placeOnCircuit(tt, roadHalf + 8, post);
+  }
+  const fenceMat = new THREE.MeshBasicMaterial({ color: 0x555a60, transparent: true, opacity: 0.25, side: THREE.DoubleSide });
+  const positions = [], indices = [];
+  const n = 40;
+  for (let i = 0; i <= n; i++) {
+    const t = ((0.97 + (i / n) * 0.13) % 1 + 1) % 1;
+    const p = circuit.getPointAt(t);
+    const tangent = circuit.getTangentAt(t);
+    const side = new THREE.Vector3().crossVectors(tangent, new THREE.Vector3(0, 1, 0)).normalize();
+    const pos = p.clone().addScaledVector(side, roadHalf + 8);
+    positions.push(pos.x, 3.4, pos.z, pos.x, 0.1, pos.z);
+  }
+  for (let i = 0; i < n; i++) {
+    const k = i * 2;
+    indices.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  scene.add(new THREE.Mesh(geo, fenceMat));
+})();
+
+// =====================================================
+// THE CAR — small exhausts, clean roof, seats fit cabin
+// Forward is -Z. Cabin glass spans y 0.8 → 1.3.
+// =====================================================
+const car = new THREE.Group();
+
+const paint = new THREE.MeshStandardMaterial({ color: 0xd01111, roughness: 0.25, metalness: 0.6 });
+const darkTrim = new THREE.MeshStandardMaterial({ color: 0x151518, roughness: 0.6 });
+const glass = new THREE.MeshStandardMaterial({ color: 0x101820, roughness: 0.05, metalness: 0.9 });
+const chrome = new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.15 });
+
+const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.35, 4.3), darkTrim);
+chassis.position.y = 0.35;
+car.add(chassis);
+
+const body = new THREE.Mesh(new THREE.BoxGeometry(2, 0.55, 4.2), paint);
+body.position.y = 0.62;
+car.add(body);
+
+const nose = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.3, 1.0), paint);
+nose.position.set(0, 0.45, -2.4);
+car.add(nose);
+
+const splitter = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.08, 0.6), darkTrim);
+splitter.position.set(0, 0.28, -2.55);
+car.add(splitter);
+
+[-0.35, 0.35].forEach(vx => {
+  const vent = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.05, 0.5), darkTrim);
+  vent.position.set(vx, 0.62, -2.2);
+  car.add(vent);
+});
+
+const roofPanel = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.08, 1.7), paint);
+roofPanel.position.set(0, 1.32, 0.2);
+car.add(roofPanel);
+
+const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 1.8), glass);
+cabin.position.set(0, 1.05, 0.2);
+car.add(cabin);
+
+[-1.02, 1.02].forEach(sx => {
+  const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.18, 3.4), darkTrim);
+  skirt.position.set(sx, 0.35, 0);
+  car.add(skirt);
+});
+
+[-0.95, 0.95].forEach(mx => {
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.05, 0.08), darkTrim);
+  arm.position.set(mx, 1.0, -0.5);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, 0.25), paint);
+  head.position.set(mx * 1.15, 1.05, -0.5);
+  car.add(arm, head);
+});
+
+[-0.7, 0.7].forEach(sx => {
+  const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.35, 0.08), darkTrim);
+  strut.position.set(sx, 0.95, 2.0);
+  car.add(strut);
+});
+const spoiler = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.08, 0.5), darkTrim);
+spoiler.position.set(0, 1.15, 2.05);
+spoiler.rotation.x = 0.15;
+car.add(spoiler);
+
+const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfffbe6, emissive: 0xfff3b0, emissiveIntensity: 0.7 });
+[-0.6, 0.6].forEach(hx => {
+  const hl = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.15, 0.05), headlightMat);
+  hl.position.set(hx, 0.55, -2.9);
+  car.add(hl);
+});
+const taillightMat = new THREE.MeshStandardMaterial({ color: 0x550000, emissive: 0xff2200, emissiveIntensity: 0.6 });
+[-0.6, 0.6].forEach(tx => {
+  const tl = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.05), taillightMat);
+  tl.position.set(tx, 0.65, 2.12);
+  car.add(tl);
+});
+
+// Small realistic exhaust tips
+[-0.35, 0.35].forEach(ex => {
+  const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.12, 12), chrome);
+  tip.rotation.x = Math.PI / 2;
+  tip.position.set(ex, 0.32, 2.18);
+  car.add(tip);
+});
+
+// Racing seats (fit inside cabin)
+const seatMat = new THREE.MeshStandardMaterial({ color: 0x8a1414, roughness: 0.8 });
+[-0.38, 0.38].forEach(px => {
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.45), seatMat);
+  seat.position.set(px, 0.92, 0.85);
+  car.add(seat);
+  const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.12), seatMat);
+  seatBack.position.set(px, 1.06, 1.02);
+  seatBack.rotation.x = -0.12;
+  car.add(seatBack);
+});
+const steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.03, 8, 16), darkTrim);
+steeringWheel.position.set(0, 1.0, 0.35);
+steeringWheel.rotation.x = -1.1;
+car.add(steeringWheel);
+
+const wiper = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.02, 0.03), darkTrim);
+wiper.position.set(-0.2, 1.02, -0.68);
+wiper.rotation.y = 0.35;
+car.add(wiper);
+
+// Dual racing stripes
+const stripeMat = new THREE.MeshStandardMaterial({ color: 0x151518, roughness: 0.2, metalness: 0.4 });
+[-0.35, 0.35].forEach(sx => {
+  const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 1.9), stripeMat);
+  hoodStripe.position.set(sx, 0.905, -1.3);
+  car.add(hoodStripe);
+  const tailStripe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 1.2), stripeMat);
+  tailStripe.position.set(sx, 0.905, 1.65);
+  car.add(tailStripe);
+  const roofStripe = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.02, 1.7), stripeMat);
+  roofStripe.position.set(sx, 1.37, 0.2);
+  car.add(roofStripe);
+});
+
+const grille = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.2, 0.06), darkTrim);
+grille.position.set(0, 0.5, -2.88);
+car.add(grille);
+
+[-1.0, 1.0].forEach(sx => {
+  const intake = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.18, 0.5), darkTrim);
+  intake.position.set(sx, 0.7, 0.9);
+  car.add(intake);
+});
+
+for (let fx = -0.6; fx <= 0.6; fx += 0.3) {
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.15, 0.4), darkTrim);
+  fin.position.set(fx, 0.3, 2.3);
+  car.add(fin);
+}
+
+[-1.01, 1.01].forEach(dx => {
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.05, 0.22), chrome);
+  handle.position.set(dx, 0.8, -0.2);
+  car.add(handle);
+});
+
+const thirdLight = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.05, 0.03), taillightMat);
+thirdLight.position.set(0, 1.2, 2.28);
+car.add(thirdLight);
+
+// --- Wheels ---
+const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.35, 20);
+wheelGeo.rotateZ(Math.PI / 2);
+const wheelMat = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.9 });
+const discMat  = new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.9, roughness: 0.35 });
+const caliperMat = new THREE.MeshStandardMaterial({ color: 0xdd3300, roughness: 0.5 });
+
+const frontWheels = [], allWheels = [];
+[[-0.95, -1.45], [0.95, -1.45], [-0.95, 1.45], [0.95, 1.45]].forEach(([x, z], i) => {
+  const pivot = new THREE.Group();
+  pivot.position.set(x, 0.42, z);
+  const tire = new THREE.Mesh(wheelGeo, wheelMat);
+  tire.castShadow = true;
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.37, 16), discMat);
+  disc.rotation.z = Math.PI / 2;
+  const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.25, 0.2), caliperMat);
+  caliper.position.set(0, 0.15, 0);
+  pivot.add(tire, disc, caliper);
+  car.add(pivot);
+  allWheels.push(tire);
+  if (i < 2) frontWheels.push(pivot);
+});
+
+car.traverse(o => { if (o.isMesh) o.castShadow = true; });
+scene.add(car);
+
+// --- Exhaust dust ---
+const dustGeo = new THREE.SphereGeometry(0.15, 6, 6);
+const dustPool = [];
+for (let i = 0; i < 30; i++) {
+  const p = new THREE.Mesh(dustGeo, new THREE.MeshBasicMaterial({ color: 0x9a9a92, transparent: true, opacity: 0.5 }));
+  p.visible = false;
+  scene.add(p);
+  dustPool.push({ mesh: p, life: 0 });
+}
+let dustIndex = 0;
+function spawnDust() {
+  const d = dustPool[dustIndex++ % dustPool.length];
+  d.mesh.position.set(state.x + (Math.random() - 0.5), 0.2, state.z + 2.2);
+  d.life = 0.8;
+  d.mesh.visible = true;
+}
+
+// =====================================================
+// PHYSICS + CAMERA
+// =====================================================
+const spawnPoint = circuit.getPointAt(0);
+const spawnTangent = circuit.getTangentAt(0);
+const state = {
+  speed: 0,
+  heading: Math.atan2(-spawnTangent.x, -spawnTangent.z),
+  x: spawnPoint.x, z: spawnPoint.z,
+  wheelSteer: 0,
+  steerInput: 0,
+};
+const MAX_SPEED = 55, ACCELERATION = 22, BRAKE_FORCE = 40, FRICTION = 0.5, BASE_TURN_RATE = 1.6;
+const MAX_STEER_ANGLE = 0.45;
+const STEER_RESPONSE = 6;
+
+const keys = {};
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup',   e => keys[e.key.toLowerCase()] = false);
+
+let lapRunning = false, lapStart = 0;
+function formatTime(ms) {
+  const s = ms / 1000, m = Math.floor(s / 60);
+  return `${m}:${(s % 60).toFixed(2).padStart(5, '0')}`;
+}
+
+const camState = { heading: state.heading, pos: new THREE.Vector3(spawnPoint.x + 10, 3.2, spawnPoint.z) };
+
+const clock = new THREE.Clock();
+let dustTimer = 0;
+
+function update(dt) {
+  const accelerating = keys['w'] || keys['arrowup'];
+  const braking      = keys['s'] || keys['arrowdown'];
+
+  const targetInput = (keys['a'] || keys['arrowleft'] ? 1 : 0) - (keys['d'] || keys['arrowright'] ? 1 : 0);
+  state.steerInput += (targetInput - state.steerInput) * Math.min(1, dt * STEER_RESPONSE);
+
+  if (accelerating) state.speed += ACCELERATION * dt;
+  if (braking) state.speed -= (state.speed > 0 ? BRAKE_FORCE : ACCELERATION * 0.5) * dt;
+  if (!accelerating && !braking)
+    state.speed -= Math.sign(state.speed) * Math.min(Math.abs(state.speed), FRICTION * dt);
+  state.speed = THREE.MathUtils.clamp(state.speed, -15, MAX_SPEED);
+
+  const speedFactor = 1 / (1 + Math.abs(state.speed) * 0.03);
+  const turnRate = BASE_TURN_RATE * (0.35 + 0.65 * speedFactor);
+  state.heading += state.steerInput * turnRate * dt * Math.sign(state.speed || 1);
+
+  const dirX = -Math.sin(state.heading), dirZ = -Math.cos(state.heading);
+  state.x += dirX * state.speed * dt;
+  state.z += dirZ * state.speed * dt;
+
+  car.position.set(state.x, 0, state.z);
+  car.rotation.y = state.heading;
+
+  const targetSteer = state.steerInput * MAX_STEER_ANGLE;
+  state.wheelSteer += (targetSteer - state.wheelSteer) * Math.min(1, dt * 10);
+  frontWheels.forEach(p => { p.rotation.y = state.wheelSteer; });
+  allWheels.forEach(w => { w.rotation.x -= state.speed * dt / 0.42; });
+
+  taillightMat.emissiveIntensity = braking ? 2.0 : 0.6;
+
+  dustTimer += dt;
+  if (accelerating && state.speed < 30 && dustTimer > 0.06) {
+    dustTimer = 0;
+    spawnDust();
+  }
+  dustPool.forEach(d => {
+    if (d.life > 0) {
+      d.life -= dt;
+      d.mesh.position.y += dt * 1.5;
+      d.mesh.scale.multiplyScalar(1 + dt * 2);
+      d.mesh.material.opacity = Math.max(0, d.life * 0.6);
+      if (d.life <= 0) d.mesh.visible = false;
+    }
+  });
+
+  if (!lapRunning && Math.abs(state.speed) > 0.5) {
+    lapRunning = true;
+    lapStart = performance.now();
+  }
+
+  const camDistance = 6.5, camHeight = 3.2;
+  const headingLerp = 1 - Math.pow(0.001, dt);
+  camState.heading += shortestAngle(state.heading - camState.heading) * headingLerp;
+
+  const targetX = state.x + Math.sin(camState.heading) * camDistance;
+  const targetZ = state.z + Math.cos(camState.heading) * camDistance;
+  camState.pos.lerp(new THREE.Vector3(targetX, camHeight, targetZ), 1 - Math.pow(0.90, dt * 60));
+  camera.position.copy(camState.pos);
+  camera.lookAt(state.x - dirX * 4, 1.2, state.z - dirZ * 4);
+}
+
+const speedEl = document.getElementById('speed');
+const lapEl   = document.getElementById('laptime');
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  update(dt);
+  speedEl.textContent = Math.abs(Math.round(state.speed * 2.237));
+  lapEl.textContent = lapRunning ? formatTime(performance.now() - lapStart) : '0:00.00';
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
