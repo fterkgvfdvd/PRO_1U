@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Breakout</title>
+  <style>
+    body { margin: 0; background: #000; display: flex; flex-direction: column; align-items: center; font-family: Arial, sans-serif; min-height: 100vh; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+    .screen { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 80vh; color: #d8d8d8; text-align: center; animation: fadeIn .9s ease both; }
+    h1 { font-size: 46px; margin: 0 0 8px; color: #fff; font-weight: 900; letter-spacing: 2px; }
+    h2 { font-size: 30px; margin: 0 0 20px; color: #f0f0f0; font-weight: 800; }
+    .btn { font-size: 20px; padding: 14px 40px; border: 2px solid #fff; border-radius: 12px; background: #000; color: #fff; cursor: pointer; margin: 6px; font-weight: bold; letter-spacing: 1px; transition: all .15s ease; }
+    .btn:hover { transform: scale(1.05); background: #fff; color: #000; box-shadow: 0 0 14px rgba(255,255,255,.4); }
+    #settings { margin-top: 22px; background: rgba(255,255,255,.08); padding: 12px 20px; border-radius: 12px; font-size: 15px; display: flex; gap: 12px; align-items: center; color: #d8d8d8; }
+    select { padding: 4px 8px; border-radius: 6px; border: none; }
+    canvas { border-radius: 10px; display: none; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="startScreen" class="screen">
+    <h1>BREAKOUT</h1>
+    <button class="btn" id="startBtn" style="margin-top: 90px;">START</button>
+    <div id="settings">Ball speed:
+      <select id="spd"><option value="1">Slow</option><option value="2" selected>Normal</option><option value="3">Fast</option></select>
+    </div>
+  </div>
+
+  <div id="modeScreen" class="screen hidden">
+    <h2>GAME MODES</h2>
+    <button class="btn" id="soloBtn">Play Solo</button>
+  </div>
+
+  <canvas id="c" width="640" height="480"></canvas>
+<script>
+const cv = document.getElementById("c"), ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+const keys = {};
+addEventListener("keydown", e => { keys[e.key] = true; if (["ArrowLeft","ArrowRight"].includes(e.key)) e.preventDefault(); });
+addEventListener("keyup", e => keys[e.key] = false);
+let cvClicked = false; cv.addEventListener("click", () => cvClicked = true);
+const getBest = k => +(localStorage.getItem(k) || 0);
+const best = (k, v) => Math.max(getBest(k), v);
+
+document.getElementById("startBtn").onclick = () => {
+  document.getElementById("startScreen").classList.add("hidden");
+  const m = document.getElementById("modeScreen");
+  m.classList.remove("hidden");
+  m.style.animation = "none"; void m.offsetWidth; m.style.animation = "";
+};
+document.getElementById("soloBtn").onclick = begin;
+
+function begin() {
+  document.getElementById("modeScreen").classList.add("hidden");
+  cv.style.display = "block";
+  const v = 3.4 + (+document.getElementById("spd").value) * 1.1;
+  const BASE_PW = 100;
+  let px = W/2 - 50, pw = BASE_PW, balls = [{ x: W/2, y: H-80, vx: v*.7, vy: -v, r: 7 }];
+  let bricks = [], drops = [], score = 0, alive = true, msg = "", msgT = 0;
+  const BW = 70, BH = 18;
+  for (let r = 0; r < 5; r++) for (let c = 0; c < 8; c++)
+    bricks.push({ x: 40+c*72, y: 60+r*30, c: ["#e53935","#fb8c00","#fdd835","#43a047","#1e88e5"][r] });
+
+  const TYPES = [
+    { id: "triple", label: "3x BALLS", c: "#ffd700", glow: "#ffe066", big: true },
+    { id: "wide",   label: "WIDE BAR", c: "#4a9ede", glow: "#7ec8e3", big: false },
+    { id: "slow",   label: "SLOW BALL", c: "#43a047", glow: "#81c784", big: false },
+  ];
+
+  (function loop() {
+    if (!alive) { if (cvClicked) location.reload(); }
+    else {
+      if (keys.ArrowLeft || keys.a) px -= 8;
+      if (keys.ArrowRight || keys.d) px += 8;
+      px = Math.max(0, Math.min(W - pw, px));
+
+      for (const b of balls) {
+        b.x += b.vx; b.y += b.vy;
+        if (b.x < b.r || b.x > W-b.r) b.vx *= -1;
+        if (b.y < b.r) b.vy *= -1;
+        if (b.y+b.r > H-40 && b.y < H-20 && b.x > px && b.x < px+pw && b.vy > 0) {
+          b.vy *= -1; b.vx = ((b.x-(px+pw/2))/(pw/2))*5;
+        }
+        for (let i = bricks.length-1; i >= 0; i--) {
+          const br = bricks[i];
+          if (b.x > br.x && b.x < br.x+BW && b.y-b.r < br.y+BH && b.y+b.r > br.y) {
+            bricks.splice(i,1); score += 10; b.vy *= -1;
+            if (Math.random() < .28) {
+              const t = TYPES[Math.random() < .3 ? 0 : 1 + Math.floor(Math.random()*2)];
+              drops.push({ x: br.x+BW/2, y: br.y, t });
+            }
+          }
+        }
+      }
+      balls = balls.filter(b => b.y < H + 20);
+      if (!balls.length) { alive = false; localStorage.setItem("brBest", best("brBest", score)); }
+
+      for (let i = drops.length-1; i >= 0; i--) {
+        const d = drops[i]; d.y += 2.4;
+        if (d.y > H+20) { drops.splice(i,1); continue; }
+        if (d.y > H-40 && d.y < H-15 && d.x > px && d.x < px+pw) {
+          drops.splice(i,1);
+          if (d.t.id === "triple") {
+            const src = balls[0];
+            for (const a of [-.5, .5]) balls.push({ x: src.x, y: src.y, vx: src.vx*Math.cos(a)-src.vy*Math.sin(a), vy: src.vx*Math.sin(a)+src.vy*Math.cos(a), r: 7 });
+            msg = "TRIPLE BALLS!"; msgT = 90;
+          } else if (d.t.id === "wide") {
+            pw = Math.min(W, pw*1.6); msg = "WIDE BAR!"; msgT = 90;
+          } else {
+            for (const b of balls) { b.vx *= .7; b.vy *= .7; }
+            msg = "SLOW BALL!"; msgT = 90;
+          }
+          score += 25;
+        }
+      }
+      if (msgT > 0 && --msgT === 0) msg = "";
+      if (!bricks.length) { alive = false; localStorage.setItem("brBest", best("brBest", score+100)); }
+    }
+
+    ctx.fillStyle = "#000"; ctx.fillRect(0,0,W,H);
+    for (const b of bricks) { ctx.fillStyle = b.c; ctx.fillRect(b.x, b.y, BW, BH); }
+    for (const d of drops) {
+      ctx.save();
+      ctx.shadowColor = d.t.glow; ctx.shadowBlur = 18;
+      ctx.fillStyle = d.t.c; ctx.fillRect(d.x-14, d.y-10, 28, 20);
+      ctx.restore();
+      ctx.fillStyle = "#d8d8d8"; ctx.font = "bold 11px Arial"; ctx.textAlign = "center";
+      ctx.fillText(d.t.big ? "*" : "+", d.x, d.y+4); ctx.textAlign = "left";
+    }
+    if (pw > BASE_PW) { ctx.save(); ctx.shadowColor = "#7ec8e3"; ctx.shadowBlur = 14; }
+    ctx.fillStyle = "#d8d8d8"; ctx.fillRect(px, H-30, pw, 10);
+    if (pw > BASE_PW) ctx.restore();
+    for (const b of balls) { ctx.fillStyle = "#d8d8d8"; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill(); }
+    ctx.fillStyle = "#d8d8d8"; ctx.font = "bold 18px Arial";
+    ctx.fillText("Score: " + score, 14, 28); ctx.fillText("Best: " + getBest("brBest"), W-100, 28);
+    if (msg) { ctx.textAlign = "center"; ctx.font = "bold 24px Arial"; ctx.fillText(msg, W/2, 70); ctx.textAlign = "left"; }
+    if (!alive) {
+      ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = "#f0f0f0"; ctx.textAlign = "center"; ctx.font = "bold 34px Arial";
+      ctx.fillText("GAME OVER", W/2, H/2-20); ctx.font = "18px Arial";
+      ctx.fillText("Score: " + score + "  -  Best: " + getBest("brBest") + "  -  click to retry", W/2, H/2+15);
+      ctx.textAlign = "left";
+    }
+    requestAnimationFrame(loop);
+  })();
+}
+</script>
+</body>
+</html>
