@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maze Runner</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+        transform: translateY(14px);
+      }
+
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .screen {
+      min-height: 80vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #d8d8d8;
+      text-align: center;
+      animation: fadeIn 0.9s ease both;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      color: #fff;
+      font-size: 42px;
+      letter-spacing: 2px;
+      text-shadow:
+        0 0 12px #ffd700,
+        0 0 30px #ffb300,
+        0 0 70px #ff8f00;
+    }
+
+    h2 {
+      margin: 0 0 20px;
+      color: #f0f0f0;
+      font-size: 30px;
+      text-shadow:
+        0 0 12px #ffd700,
+        0 0 30px #ffb300;
+    }
+
+    .btn {
+      margin: 6px;
+      padding: 14px 40px;
+      border: 2px solid #fff;
+      border-radius: 12px;
+      background: #000;
+      color: #fff;
+      cursor: pointer;
+      font-size: 20px;
+      font-weight: bold;
+      letter-spacing: 1px;
+      transition: 0.15s ease;
+    }
+
+    .btn:hover {
+      background: #fff;
+      color: #000;
+      transform: scale(1.05);
+      box-shadow: 0 0 14px rgba(255, 255, 255, 0.4);
+    }
+
+    #settings {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      margin-top: 22px;
+      padding: 12px 20px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #d8d8d8;
+      font-size: 15px;
+    }
+
+    select {
+      padding: 4px 8px;
+      border: none;
+      border-radius: 6px;
+    }
+
+    canvas {
+      display: none;
+      width: min(640px, 96vw);
+      height: auto;
+      border-radius: 10px;
+      background: #000;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="startScreen" class="screen">
+    <h1>MAZE RUNNER</h1>
+
+    <button class="btn" id="startBtn" style="margin-top: 90px;">
+      START
+    </button>
+
+    <div id="settings">
+      <label for="tim">Time limit:</label>
+      <select id="tim">
+        <option value="30">30s</option>
+        <option value="45" selected>45s</option>
+        <option value="60">60s</option>
+      </select>
+    </div>
+  </div>
+
+  <div id="modeScreen" class="screen hidden">
+    <h2>GAME MODES</h2>
+    <button class="btn" id="soloBtn">PLAY SOLO</button>
+  </div>
+
+  <canvas id="c" width="640" height="480"></canvas>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+
+    const W = canvas.width;
+    const H = canvas.height;
+
+    const startScreen = document.getElementById("startScreen");
+    const modeScreen = document.getElementById("modeScreen");
+    const startBtn = document.getElementById("startBtn");
+    const soloBtn = document.getElementById("soloBtn");
+    const timeSelect = document.getElementById("tim");
+
+    const N = 13;
+    const CELL = 34;
+    const MAZE_SIZE = N * CELL;
+    const OFFSET_X = (W - MAZE_SIZE) / 2;
+    const OFFSET_Y = 54;
+
+    const START = { x: 1, y: 1 };
+    const EXIT = { x: N - 2, y: N - 2 };
+
+    let grid = [];
+    let player = { x: START.x, y: START.y };
+    let target = { x: START.x, y: START.y };
+
+    let particles = [];
+    let timeLeft = 45;
+    let level = 1;
+    let alive = false;
+    let running = false;
+    let completed = false;
+    let lastTime = 0;
+
+    const bestKey = "mazeRunnerBest";
+
+    function getBest() {
+      return Number(localStorage.getItem(bestKey) || 0);
+    }
+
+    function saveBest(value) {
+      localStorage.setItem(bestKey, Math.max(getBest(), value));
+    }
+
+    function showScreen(screen) {
+      [startScreen, modeScreen].forEach(element => {
+        element.classList.add("hidden");
+      });
+
+      screen.classList.remove("hidden");
+      screen.style.animation = "none";
+      void screen.offsetWidth;
+      screen.style.animation = "";
+    }
+
+    startBtn.addEventListener("click", () => {
+      showScreen(modeScreen);
+    });
+
+    soloBtn.addEventListener("click", () => {
+      modeScreen.classList.add("hidden");
+      canvas.style.display = "block";
+      startGame();
+    });
+
+    function generateMaze() {
+      grid = Array.from(
+        { length: N },
+        () => Array(N).fill(1)
+      );
+
+      function carve(x, y) {
+        grid[y][x] = 0;
+
+        const directions = [
+          [2, 0],
+          [-2, 0],
+          [0, 2],
+          [0, -2]
+        ].sort(() => Math.random() - 0.5);
+
+        for (const [dx, dy] of directions) {
+          const nextX = x + dx;
+          const nextY = y + dy;
+
+          if (
+            nextX > 0 &&
+            nextY > 0 &&
+            nextX < N - 1 &&
+            nextY < N - 1 &&
+            grid[nextY][nextX] === 1
+          ) {
+            grid[y + dy / 2][x + dx / 2] = 0;
+            carve(nextX, nextY);
+          }
+        }
+      }
+
+      carve(START.x, START.y);
+    }
+
+    function isOpen(x, y) {
+      return (
+        y >= 0 &&
+        y < N &&
+        x >= 0 &&
+        x < N &&
+        grid[y][x] === 0
+      );
+    }
+
+    function startGame() {
+      timeLeft = Number(timeSelect.value);
+      level = 1;
+      alive = true;
+      completed = false;
+      particles = [];
+
+      generateMaze();
+
+      player.x = START.x;
+      player.y = START.y;
+      target.x = START.x;
+      target.y = START.y;
+
+      if (!running) {
+        running = true;
+        requestAnimationFrame(gameLoop);
+      }
+    }
+
+    function restartLevel() {
+      timeLeft = Number(timeSelect.value);
+      alive = true;
+      completed = false;
+      particles = [];
+
+      generateMaze();
+
+      player.x = START.x;
+      player.y = START.y;
+      target.x = START.x;
+      target.y = START.y;
+    }
+
+    function moveInDirection(dx, dy) {
+      if (!alive || completed) return;
+
+      let nextX = target.x + dx;
+      let nextY = target.y + dy;
+
+      if (!isOpen(nextX, nextY)) {
+        createWallParticles(target.x, target.y, dx, dy);
+        return;
+      }
+
+      /*
+        Move straight through the corridor until the next square
+        would be a wall. This gives the game the requested
+        click-and-slide behavior.
+      */
+      while (isOpen(nextX, nextY)) {
+        target.x = nextX;
+        target.y = nextY;
+
+        nextX += dx;
+        nextY += dy;
+      }
+    }
+
+    function createWallParticles(cellX, cellY, dx, dy) {
+      const centerX = OFFSET_X + cellX * CELL + CELL / 2;
+      const centerY = OFFSET_Y + cellY * CELL + CELL / 2;
+
+      const wallX = centerX + dx * (CELL / 2);
+      const wallY = centerY + dy * (CELL / 2);
+
+      for (let i = 0; i < 16; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 25 + Math.random() * 75;
+
+        particles.push({
+          x: wallX,
+          y: wallY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 0.45 + Math.random() * 0.35,
+          size: 1.5 + Math.random() * 2.5
+        });
+      }
+    }
+
+    function updatePlayer(delta) {
+      const easing = Math.min(1, delta * 12);
+
+      player.x += (target.x - player.x) * easing;
+      player.y += (target.y - player.y) * easing;
+
+      if (
+        Math.abs(player.x - target.x) < 0.01 &&
+        Math.abs(player.y - target.y) < 0.01
+      ) {
+        player.x = target.x;
+        player.y = target.y;
+      }
+
+      if (
+        player.x === EXIT.x &&
+        player.y === EXIT.y &&
+        !completed
+      ) {
+        completed = true;
+        level++;
+        saveBest(level);
+      }
+    }
+
+    function updateParticles(delta) {
+      for (const particle of particles) {
+        particle.x += particle.vx * delta;
+        particle.y += particle.vy * delta;
+        particle.vy += 120 * delta;
+        particle.life -= delta;
+      }
+
+      particles = particles.filter(particle => particle.life > 0);
+    }
+
+    function updateTimer(delta) {
+      if (!alive || completed) return;
+
+      timeLeft -= delta;
+
+      if (timeLeft <= 0) {
+        timeLeft = 0;
+        alive = false;
+      }
+    }
+
+    function drawMaze() {
+      /*
+        No visible grid lines:
+        walls are drawn as connected maze shapes rather than
+        individual square tiles.
+      */
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, W, H);
+
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          if (grid[y][x] === 1) {
+            ctx.fillStyle = "#252525";
+            ctx.fillRect(
+              OFFSET_X + x * CELL,
+              OFFSET_Y + y * CELL,
+              CELL + 1,
+              CELL + 1
+            );
+          }
+        }
+      }
+
+      // Glowing exit block
+      const exitX = OFFSET_X + EXIT.x * CELL;
+      const exitY = OFFSET_Y + EXIT.y * CELL;
+
+      ctx.save();
+      ctx.shadowColor = "#ffd700";
+      ctx.shadowBlur = 22;
+      ctx.fillStyle = "#ffd54f";
+      ctx.fillRect(exitX + 5, exitY + 5, CELL - 10, CELL - 10);
+      ctx.restore();
+
+      // Player
+      const playerX = OFFSET_X + player.x * CELL + CELL / 2;
+      const playerY = OFFSET_Y + player.y * CELL + CELL / 2;
+
+      ctx.save();
+      ctx.shadowColor = "#f0f0f0";
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = "#d8d8d8";
+      ctx.beginPath();
+      ctx.arc(playerX, playerY, CELL * 0.27, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawParticles() {
+      for (const particle of particles) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, particle.life / 0.7);
+        ctx.fillStyle = "#fff";
+        ctx.shadowColor = "#fff";
+        ctx.shadowBlur = 8;
+        ctx.fillRect(
+          particle.x,
+          particle.y,
+          particle.size,
+          particle.size
+        );
+        ctx.restore();
+      }
+    }
+
+    function drawHud() {
+      ctx.fillStyle = "#d8d8d8";
+      ctx.font = "bold 18px Arial";
+      ctx.textAlign = "left";
+
+      ctx.fillText("Level " + level, 14, 26);
+      ctx.fillText("Time: " + Math.ceil(timeLeft) + "s", W - 112, 26);
+      ctx.fillText("Best: " + getBest(), 14, H - 14);
+
+      ctx.font = "14px Arial";
+      ctx.fillStyle = "#999";
+      ctx.fillText("Click a direction or use the arrow keys", 14, H - 34);
+    }
+
+    function drawEndState() {
+      if (alive && !completed) return;
+
+      ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f0f0f0";
+      ctx.font = "bold 34px Arial";
+
+      if (completed) {
+        ctx.fillText("LEVEL COMPLETE", W / 2, H / 2 - 20);
+        ctx.font = "18px Arial";
+        ctx.fillStyle = "#aaa";
+        ctx.fillText(
+          "Click to play the next level",
+          W / 2,
+          H / 2 + 20
+        );
+      } else {
+        ctx.fillText("TIME'S UP", W / 2, H / 2 - 20);
+        ctx.font = "18px Arial";
+        ctx.fillStyle = "#aaa";
+        ctx.fillText(
+          "Click to retry this level",
+          W / 2,
+          H / 2 + 20
+        );
+      }
+
+      ctx.textAlign = "left";
+    }
+
+    function draw() {
+      drawMaze();
+      drawParticles();
+      drawHud();
+      drawEndState();
+    }
+
+    function gameLoop(timestamp) {
+      if (!lastTime) lastTime = timestamp;
+
+      const delta = Math.min(
+        0.05,
+        (timestamp - lastTime) / 1000
+      );
+
+      lastTime = timestamp;
+
+      if (alive && !completed) {
+        updatePlayer(delta);
+        updateTimer(delta);
+      }
+
+      updateParticles(delta);
+      draw();
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    canvas.addEventListener("click", event => {
+      if (!alive || completed) {
+        restartLevel();
+        return;
+      }
+
+      const rect = canvas.getBoundingClientRect();
+      const x = (event.clientX - rect.left) * (W / rect.width);
+      const y = (event.clientY - rect.top) * (H / rect.height);
+
+      const playerX = OFFSET_X + player.x * CELL + CELL / 2;
+      const playerY = OFFSET_Y + player.y * CELL + CELL / 2;
+
+      const dx = x - playerX;
+      const dy = y - playerY;
+
+      if (Math.abs(dx) > Math.abs(dy)) {
+        moveInDirection(dx > 0 ? 1 : -1, 0);
+      } else if (Math.abs(dy) > 0) {
+        moveInDirection(0, dy > 0 ? 1 : -1);
+      }
+    });
+
+    window.addEventListener("keydown", event => {
+      if (!alive || completed) return;
+
+      const moves = {
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        w: [0, -1],
+        s: [0, 1],
+        a: [-1, 0],
+        d: [1, 0]
+      };
+
+      const move = moves[event.key];
+
+      if (move) {
+        event.preventDefault();
+        moveInDirection(move[0], move[1]);
+      }
+    });
+  </script>
+</body>
+</html>
